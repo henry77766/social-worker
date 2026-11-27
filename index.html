@@ -697,12 +697,88 @@ function CountInput({value,onChange,style}){
     style={style}/>;
 }
 
+// 聯繫對象姓名欄的建議清單：先列這位個案以前打過的聯繫對象，再列個案的網絡單位，最後是資源總冊
+// 姓名欄空白時只列這位個案聯繫過的對象，開始打字才加上網絡單位和資源總冊一起比對
+// 選了本人、同住家屬、親友、鄰居時只列人；選了機構、專業團隊、其他時只列單位，類型一樣的排前面，同一層依最近一次聯繫排
+const CP_ORG_TYPES=["專業團隊","機構","其他","資源聯繫單位"];
+function cpKind(t){
+  if(REC_NOT_ORG.includes(t)||t==="案主/家屬")return "person";
+  if(CP_ORG_TYPES.includes(t))return "org";
+  return ""; // 分不出來的舊資料，哪一類都列
+}
+function cpDate(d){
+  const m=String(d||"").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(!m)return "";
+  const md=`${+m[2]}/${+m[3]}`;
+  return m[1]===toDay().slice(0,4)?md:`${m[1]}/${md}`;
+}
+function contactNameOptions(data,caseId,type,exclude,typed){
+  const want=type?cpKind(type):"";
+  const skip=new Set((exclude||[]).map(p=>String(p.name||"").trim()).filter(Boolean));
+  const out=[];
+  const seen=new Set(skip);
+  if(caseId){
+    const hist=new Map();
+    (data.caseRecords||[]).forEach(r=>{
+      if(r.caseId!==caseId)return;
+      const ps=(r.contactPersons&&r.contactPersons.length)?r.contactPersons
+        :String(r.contactPerson||"").split(/[、,，]/).map(n=>({type:r.contactPersonType||"",name:n}));
+      const all=r.resourceUnit?[...ps,{type:"資源聯繫單位",name:r.resourceUnit}]:ps;
+      all.forEach(p=>{
+        const name=String(p.name||"").trim();
+        if(!name)return;
+        const date=r.date||"";
+        const h=hist.get(name);
+        if(!h){hist.set(name,{name,type:p.type||"",date,types:new Set([p.type||""])});return;}
+        h.types.add(p.type||"");
+        if(date>h.date){h.date=date;h.type=p.type||"";}
+      });
+    });
+    const rows=[...hist.values()].filter(h=>!want||[...h.types].some(t=>{const k=cpKind(t);return k===want||k==="";}));
+    rows.sort((a,b)=>{
+      if(type){const ea=a.types.has(type)?0:1,eb=b.types.has(type)?0:1;if(ea!==eb)return ea-eb;}
+      return a.date<b.date?1:a.date>b.date?-1:0;
+    });
+    rows.forEach(h=>{
+      if(seen.has(h.name))return;
+      seen.add(h.name);
+      const d=cpDate(h.date);
+      out.push({value:h.name,label:[h.type,d&&"上次 "+d].filter(Boolean).join("・")});
+    });
+    if(typed&&want!=="person"){
+      const c=(data.cases||[]).find(x=>x.id===caseId);
+      ((c&&c.networkUnits)||[]).forEach(u=>{
+        const name=String(u.unit||"").trim();
+        if(!name||seen.has(name))return;
+        seen.add(name);
+        out.push({value:name,label:"網絡單位"});
+      });
+    }
+  }
+  if(typed&&want!=="person"){
+    (data.resources||[]).forEach(r=>{
+      const name=String(r.name||"").trim();
+      if(!name||seen.has(name))return;
+      seen.add(name);
+      out.push({value:name,label:"資源總冊"});
+    });
+  }
+  return out;
+}
+function ContactNameList({id,data,caseId,type,exclude,typed}){
+  const exKey=(exclude||[]).map(p=>p.name||"").join("\n");
+  const opts=React.useMemo(()=>contactNameOptions(data,caseId,type,exclude,typed),[data.caseRecords,data.cases,data.resources,caseId,type,exKey,typed]);
+  return <datalist id={id}>{opts.map(o=><option key={o.value} value={o.value} label={o.label}/>)}</datalist>;
+}
+
 // ── DASHBOARD ───────────────────────────────────────────────────
 function QuickRecordPanel({data,setData,onSave,setView}){
   const blank={date:toDay(),caseId:"",contactPersons:[],contactPerson:"",contactPersonType:"",contactMethod:"電訪",content:"",contactCount:"1",serviceCount:"1",resourceUnit:"",serviceLocation:"",timeRange:""};
   const [form,setForm]=useState(blank);
   const [saved,setSaved]=useState(false);
   const [caseSearch,setCaseSearch]=useState("");
+  const [qpType,setQpType]=useState(""); // 聯繫對象正在選的類型，用來篩姓名欄的建議
+  const [qpTyped,setQpTyped]=useState(false); // 姓名欄有沒有打字，有打才比對網絡單位和資源總冊
   const fld=(k,v)=>setForm(f=>({...f,[k]:v}));
 
   const handleSave=async()=>{
@@ -832,7 +908,7 @@ function QuickRecordPanel({data,setData,onSave,setView}){
             {/* 新增一組 */}
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr auto",gap:8,alignItems:"end"}}>
               <div>
-                <select id="q-ptype-new" onChange={()=>setTimeout(()=>document.getElementById("q-pname-new")?.focus(),50)} style={inp({fontSize:13})}>
+                <select id="q-ptype-new" value={qpType} onChange={e=>{setQpType(e.target.value);setTimeout(()=>document.getElementById("q-pname-new")?.focus(),50);}} style={inp({fontSize:13})}>
                   <option value="">選擇類型...</option>
                   <option value="本人">本人</option>
                   <option value="同住家屬">同住家屬</option>
@@ -844,10 +920,8 @@ function QuickRecordPanel({data,setData,onSave,setView}){
                 </select>
               </div>
               <div>
-                <input id="q-pname-new" list="resource-names" placeholder="姓名或單位名稱" style={inp({fontSize:13})} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("q-ptype-new")?.value;const n=(e.target.value||"").trim();if(!t)return;fld("contactPersons",[...(form.contactPersons||[]),{type:t,name:n}]);document.getElementById("q-ptype-new").value="";e.target.value="";}}}/>
-                <datalist id="resource-names">
-                  {(data.resources||[]).map(r=><option key={r.id} value={r.name}/>)}
-                </datalist>
+                <input id="q-pname-new" list="resource-names" placeholder="姓名或單位名稱" style={inp({fontSize:13})} onChange={e=>setQpTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("q-ptype-new")?.value;const n=(e.target.value||"").trim();if(!t)return;fld("contactPersons",[...(form.contactPersons||[]),{type:t,name:n}]);document.getElementById("q-ptype-new").value="";setQpType("");e.target.value="";setQpTyped(false);}}}/>
+                <ContactNameList id="resource-names" data={data} caseId={form.caseId} type={qpType} exclude={form.contactPersons} typed={qpTyped}/>
               </div>
               <button onClick={()=>{
                 const t=document.getElementById("q-ptype-new")?.value;
@@ -855,7 +929,9 @@ function QuickRecordPanel({data,setData,onSave,setView}){
                 if(!t)return;
                 fld("contactPersons",[...(form.contactPersons||[]),{type:t,name:n}]);
                 document.getElementById("q-ptype-new").value="";
+                setQpType("");
                 document.getElementById("q-pname-new").value="";
+                setQpTyped(false);
               }} style={{padding:"8px 12px",borderRadius:8,border:"none",background:C.primary,color:"#fff",cursor:"pointer",fontSize:12,whiteSpace:"nowrap",height:38}}>
                 ＋新增
               </button>
@@ -4416,6 +4492,9 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
   const monthStr=`${year}-${pad(month)}`;
   const rocYear=year-1911;
   const [editId,setEditId]=useState(null);
+  const [mrPType,setMrPType]=useState(""); // 編輯紀錄時聯繫對象正在選的類型，用來篩姓名欄的建議
+  const [mrPTyped,setMrPTyped]=useState(false); // 姓名欄有沒有打字，有打才比對網絡單位和資源總冊
+  useEffect(()=>{setMrPType("");setMrPTyped(false);},[editId]);
   const [filterMethod,setFilterMethod]=useState(null);
   const [searchQuery,setSearchQuery]=useState("");
   const [onlyUnsys,setOnlyUnsys]=useState(false); // 只看還沒登打的紀錄
@@ -5623,7 +5702,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                         </div>
                       )}
                       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr auto",gap:8,alignItems:"end"}}>
-                        <select id="mr-edit-ptype" onChange={()=>setTimeout(()=>document.getElementById("mr-edit-pname")?.focus(),50)} style={{...inp(),fontSize:13}}>
+                        <select id="mr-edit-ptype" value={mrPType} onChange={e=>{setMrPType(e.target.value);setTimeout(()=>document.getElementById("mr-edit-pname")?.focus(),50);}} style={{...inp(),fontSize:13}}>
                           <option value="">選擇類型...</option>
                           <option value="本人">本人</option>
                           <option value="同住家屬">同住家屬</option>
@@ -5633,17 +5712,17 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                           <option value="鄰居">鄰居</option>
                           <option value="其他">其他</option>
                         </select>
-                        <input id="mr-edit-pname" list="resource-names-edit" placeholder="姓名或單位名稱" style={{...inp(),fontSize:13}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("mr-edit-ptype")?.value;const n=(e.target.value||"").trim();if(!t)return;fldEdit("contactPersons",[...(editRec.contactPersons||[]),{type:t,name:n}]);document.getElementById("mr-edit-ptype").value="";e.target.value="";}}}/>
-                        <datalist id="resource-names-edit">
-                          {(data.resources||[]).map(r=><option key={r.id} value={r.name}/>)}
-                        </datalist>
+                        <input id="mr-edit-pname" list="resource-names-edit" placeholder="姓名或單位名稱" style={{...inp(),fontSize:13}} onChange={e=>setMrPTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("mr-edit-ptype")?.value;const n=(e.target.value||"").trim();if(!t)return;fldEdit("contactPersons",[...(editRec.contactPersons||[]),{type:t,name:n}]);document.getElementById("mr-edit-ptype").value="";setMrPType("");e.target.value="";setMrPTyped(false);}}}/>
+                        <ContactNameList id="resource-names-edit" data={data} caseId={editRec.caseId} type={mrPType} exclude={editRec.contactPersons} typed={mrPTyped}/>
                         <button onClick={()=>{
                           const t=document.getElementById("mr-edit-ptype")?.value;
                           const n=(document.getElementById("mr-edit-pname")?.value||"").trim();
                           if(!t)return;
                           fldEdit("contactPersons",[...(editRec.contactPersons||[]),{type:t,name:n}]);
                           document.getElementById("mr-edit-ptype").value="";
+                          setMrPType("");
                           document.getElementById("mr-edit-pname").value="";
+                          setMrPTyped(false);
                         }} style={{padding:"8px 12px",borderRadius:8,border:"none",background:C.primary,color:"#fff",cursor:"pointer",fontSize:12,whiteSpace:"nowrap",height:38}}>
                           ＋新增
                         </button>
