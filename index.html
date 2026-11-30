@@ -5123,6 +5123,8 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
   const exportResourceTable=()=>{
     const XL=window.XLSX;
     const uniq=a=>[...new Set(a.map(x=>String(x||"").trim()).filter(Boolean))];
+    // 空白的格子不寫進 Excel，寫成空字串的話，貼到別的檔案後公式會出錯
+    const noBlank=rows=>rows.map(r=>r.map(v=>v===""?null:v));
     // 同一個案對到同一筆總冊資源的列合併成一列
     const groups=new Map();
     rbUsed.forEach(({it,mp,rs})=>{
@@ -5151,7 +5153,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
         uniq(g.notes).join("、"),worker(g.c)
       ]);
     });
-    const ws1=XL.utils.aoa_to_sheet(main);
+    const ws1=XL.utils.aoa_to_sheet(noBlank(main));
     ws1["!cols"]=[8,10,36,18,22,40,8,8,10,10,10,10,10,10,10,10,10,16,8].map(w=>({wch:w}));
     // 工作表二：核對用
     const ST={ok:"已對應",new:"新增資源，要先貼進總冊",unverified:"沒有載入總冊，未核對",missing:"總冊找不到這筆，請重選",none:"未對應，資源名稱空白"};
@@ -5181,7 +5183,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
       const roles=rbBook?.colRoles?.length===10?rbBook.colRoles:RB_ROLE_ORDER;
       const rows=[head];
       rbPendingNew.forEach(n=>rows.push(roles.map(r=>r==="created"||r==="updated"?"":r?(n[r]||""):"")));
-      const ws3=XL.utils.aoa_to_sheet(rows);
+      const ws3=XL.utils.aoa_to_sheet(noBlank(rows));
       rbPendingNew.forEach((n,i)=>{
         roles.forEach((r,ci)=>{
           if(r!=="created"&&r!=="updated")return;
