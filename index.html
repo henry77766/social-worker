@@ -4468,56 +4468,88 @@ function BookPicker({book,newEntries,initQuery,title,onPick,onClose,onCreate,onD
   );
 }
 
-// ── 本月新增個案：開案時間落在這個月的個案，只讀取不修改資料 ──
-// 開案時間空白或不是日期格式的個案不會列出，另外列出筆數和名字，方便回個案編輯補
+// 個案編號前 8 碼是加進系統當下的時間：uid() 是把 Date.now() 轉成 36 進位，從 4 月第一版就是這樣產生
+// Excel 匯入、諮詢轉個案也是用 uid()；讀不出來或時間不合理就回傳空字串
+function caseAddedDate(c){
+  const id=String(c?.id||"");
+  if(!/^[0-9a-z]{8,11}$/.test(id))return"";
+  const t=parseInt(id.slice(0,8),36);
+  if(!(t>=Date.UTC(2026,0,1)&&t<=Date.now()+86400000))return"";
+  return ispYMD(new Date(t));
+}
+
+// ── 本月新增個案，只讀取不修改資料 ──
+// 上面：開案時間在這個月的個案
+// 下面：開案時間空白、這個月加進系統的個案，例如 Excel 匯入時沒有開案時間
+// 開案時間不是日期格式的個案兩邊都不列，另外列出名字，方便回個案編輯補
 function NewCasesPanel({cases,monthStr,monthLabel,onOpen}){
   const all=cases||[];
-  const list=all.filter(c=>ispIsDate(c.openDate)&&c.openDate.startsWith(monthStr+"-"))
-    .sort((a,b)=>a.openDate.localeCompare(b.openDate)||String(a.name||"").localeCompare(String(b.name||""),"zh-Hant"));
-  const noDate=all.filter(c=>!String(c.openDate||"").trim()).length;
+  const byName=(a,b)=>String(a.c.name||"").localeCompare(String(b.c.name||""),"zh-Hant");
+  const inMonth=d=>String(d||"").startsWith(monthStr+"-");
+  const openList=all.filter(c=>ispIsDate(c.openDate)&&inMonth(c.openDate)).map(c=>({c,date:c.openDate}))
+    .sort((a,b)=>a.date.localeCompare(b.date)||byName(a,b));
+  const blank=all.filter(c=>!String(c.openDate||"").trim()).map(c=>({c,date:caseAddedDate(c)}));
+  const addedList=blank.filter(x=>inMonth(x.date)).sort((a,b)=>a.date.localeCompare(b.date)||byName(a,b));
+  const noAdded=blank.filter(x=>!x.date).length;
   const badDate=all.filter(c=>String(c.openDate||"").trim()&&!ispIsDate(c.openDate));
-  const byStatus={};
-  list.forEach(c=>{const s=c.status||"未填案況";byStatus[s]=(byStatus[s]||0)+1;});
+  const statusLine=rows=>{const m={};rows.forEach(({c})=>{const s=c.status||"未填案況";m[s]=(m[s]||0)+1;});return Object.entries(m).map(([s,n])=>`${s} ${n} 人`).join("、");};
   const th={padding:"6px 10px",textAlign:"left",color:"#5A3F80",fontWeight:600};
   const td={padding:"6px 10px",color:C.text};
+  const subHead={fontSize:13,fontWeight:700,color:"#5A3F80",margin:"14px 0 6px"};
+  const table=(rows,dateLabel)=>(
+    <div style={{background:C.card,borderRadius:8,overflow:"hidden",border:`1px solid ${C.border}`}}>
+      <table className="ph-tbl" style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+        <thead>
+          <tr style={{background:"#EEE5F7"}}>
+            <th style={th}>個案</th>
+            <th style={th}>案號</th>
+            <th style={th}>{dateLabel}</th>
+            <th style={{...th,textAlign:"center"}}>案況</th>
+            <th style={{...th,textAlign:"center"}}>現在等級</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({c,date})=>(
+            <tr key={c.id} style={{borderBottom:`1px solid ${C.border}`}}>
+              <td style={td} data-no={c.caseNo||""}>
+                <span className="nc-name" onClick={()=>onOpen&&onOpen(c.id)} title="看個案資料" style={{fontWeight:600,color:C.primary,cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted"}}>{c.name||"未填姓名"}</span>
+              </td>
+              <td style={{...td,color:C.muted,fontSize:11}}>{c.caseNo||"—"}</td>
+              <td style={td}>{fmtDate(date)}</td>
+              <td style={{...td,textAlign:"center",color:C.muted,fontSize:11}}>{c.status||"—"}</td>
+              <td style={{...td,textAlign:"center"}}>{c.changeLevel||<span style={{color:C.muted}}>—</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
   return(
     <div style={{background:"#F6F1FB",border:"2px solid #7A5AA0",borderRadius:12,padding:20,marginBottom:20}}>
-      <div style={{fontSize:15,fontWeight:700,color:"#5A3F80",marginBottom:4}}>👤 {monthLabel}新增個案 — {list.length} 人</div>
-      {list.length>0&&<div style={{fontSize:12,color:C.muted,marginBottom:12}}>{Object.entries(byStatus).map(([s,n])=>`${s} ${n} 人`).join("、")}</div>}
-      {list.length===0
-        ?<div style={{fontSize:13,color:C.muted,padding:"10px 4px"}}>沒有開案時間在這個月的個案</div>
-        :<div style={{background:C.card,borderRadius:8,overflow:"hidden",border:`1px solid ${C.border}`}}>
-          <table className="ph-tbl" style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
-            <thead>
-              <tr style={{background:"#EEE5F7"}}>
-                <th style={th}>個案</th>
-                <th style={th}>案號</th>
-                <th style={th}>開案時間</th>
-                <th style={{...th,textAlign:"center"}}>案況</th>
-                <th style={{...th,textAlign:"center"}}>現在等級</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map(c=>(
-                <tr key={c.id} style={{borderBottom:`1px solid ${C.border}`}}>
-                  <td style={td} data-no={c.caseNo||""}>
-                    <span className="nc-name" onClick={()=>onOpen&&onOpen(c.id)} title="看個案資料" style={{fontWeight:600,color:C.primary,cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted"}}>{c.name||"未填姓名"}</span>
-                  </td>
-                  <td style={{...td,color:C.muted,fontSize:11}}>{c.caseNo||"—"}</td>
-                  <td style={td}>{fmtDate(c.openDate)}</td>
-                  <td style={{...td,textAlign:"center",color:C.muted,fontSize:11}}>{c.status||"—"}</td>
-                  <td style={{...td,textAlign:"center"}}>{c.changeLevel||<span style={{color:C.muted}}>—</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>}
+      <div style={{fontSize:15,fontWeight:700,color:"#5A3F80"}}>👤 {monthLabel}新增個案 — {openList.length} 人</div>
+      <div className="nc-sec-open">
+        <div style={subHead}>開案時間在本月</div>
+        {openList.length>0&&<div style={{fontSize:12,color:C.muted,marginBottom:8}}>{statusLine(openList)}</div>}
+        {openList.length===0
+          ?<div style={{fontSize:13,color:C.muted,padding:"4px"}}>沒有開案時間在這個月的個案</div>
+          :table(openList,"開案時間")}
+      </div>
+      <div className="nc-sec-added">
+        <div style={subHead}>待補開案時間：本月加進系統的個案 — {addedList.length} 人</div>
+        {addedList.length===0
+          ?<div style={{fontSize:13,color:C.muted,padding:"4px"}}>沒有</div>
+          :<>
+            <div style={{fontSize:12,color:C.muted,marginBottom:8}}>{statusLine(addedList)}</div>
+            {table(addedList,"加進系統")}
+            <div style={{fontSize:12,color:"#8A5A20",marginTop:6}}>這些個案沒有填開案時間，所以用加進系統的日期列出。加進系統的日期不是開案日，這段不算進標題的人數。點姓名打開個案資料，按編輯補上開案時間，補完會照開案日移到那個月的上面那段。</div>
+          </>}
+      </div>
       {badDate.length>0&&<div className="nc-bad" style={{fontSize:12,color:"#A03030",background:"#FFF0F0",border:"1px solid #ECC8C8",borderRadius:8,padding:"6px 10px",marginTop:10}}>
         開案時間不是日期格式，沒有列入：{badDate.map((c,i)=><React.Fragment key={c.id}>{i?"、":""}<span className="nc-badname" onClick={()=>onOpen&&onOpen(c.id)} style={{cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted"}}>{c.name||"未填姓名"}</span>「{c.openDate}」</React.Fragment>)}。點姓名打開個案資料，再按編輯重新選開案時間
       </div>}
       <div style={{fontSize:11,color:C.muted,marginTop:10,lineHeight:1.6}}>
-        💡 依個案的「開案時間」判斷，可以用上方的月份切換看其他月。在個案管理新增個案時，開案時間預設是當天，所以待評估、不開案的個案也會列出來，請看案況欄。點姓名可以看個案資料。
-        {noDate>0&&<><br/>另有 {noDate} 案沒有填開案時間，不會列出。</>}
+        💡 標題的人數只算開案時間在本月的個案。「待補開案時間」是開案時間空白的個案，依加進系統的日期列出，這個日期是從個案編號讀出來的，不是開案日。可以用上方的月份切換看其他月。在個案管理新增個案時，開案時間預設是當天，所以待評估、不開案的個案也會列在上面，請看案況欄。點姓名可以看個案資料。
+        {noAdded>0&&<><br/>另有 {noAdded} 案沒有開案時間，也讀不出加進系統的日期，不會列出。</>}
       </div>
     </div>
   );
