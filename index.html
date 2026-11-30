@@ -697,6 +697,21 @@ function CountInput({value,onChange,style}){
     style={style}/>;
 }
 
+// 服務人次檢查：聯繫對象打幾個人就算幾人次
+// 新格式算聯繫對象標籤數；舊格式沒有標籤，用頓號、逗號分開後的名字數和類型數，取比較多的那個
+const cpHeadCount=r=>{
+  if(r.contactPersons&&r.contactPersons.length)return r.contactPersons.length;
+  const cnt=v=>String(v||"").split(/[、,，]/).map(x=>x.trim()).filter(Boolean).length;
+  return Math.max(cnt(r.contactPerson),cnt(r.contactPersonType));
+};
+// 服務人次和聯繫對象人數對不上時回傳兩個數字，對得上回傳 null
+// 從政府月報表匯入的舊紀錄本來就沒有人次資料，一律存 1，所以不檢查
+const svcCountGap=r=>{
+  if(!r||r.importedFrom)return null;
+  const persons=cpHeadCount(r),svc=parseInt(fixCount(r.serviceCount));
+  return persons===svc?null:{persons,svc};
+};
+
 // 聯繫對象姓名欄的建議清單：先列這位個案以前打過的聯繫對象，再列個案的網絡單位，最後是資源總冊
 // 姓名欄空白時只列這位個案聯繫過的對象，開始打字才加上網絡單位和資源總冊一起比對
 // 選了本人、同住家屬、親友、鄰居時只列人；選了機構、專業團隊、其他時只列單位，類型一樣的排前面，同一層依最近一次聯繫排
@@ -780,6 +795,8 @@ function QuickRecordPanel({data,setData,onSave,setView}){
   const [qpType,setQpType]=useState(""); // 聯繫對象正在選的類型，用來篩姓名欄的建議
   const [qpTyped,setQpTyped]=useState(false); // 姓名欄有沒有打字，有打才比對網絡單位和資源總冊
   const fld=(k,v)=>setForm(f=>({...f,[k]:v}));
+  // 加或刪聯繫對象時，服務人次一起改成人數；全部刪光時回到 1
+  const setPersons=ps=>setForm(f=>({...f,contactPersons:ps,serviceCount:String(Math.max(1,ps.length))}));
 
   const handleSave=async()=>{
     if(!form.caseId){alert("請選擇個案");return;}
@@ -838,8 +855,8 @@ function QuickRecordPanel({data,setData,onSave,setView}){
             })()}
             {form.caseId&&(()=>{const c=openCases.find(x=>x.id===form.caseId);return c?<div style={{fontSize:11,color:C.primary,marginTop:4,fontWeight:500}}>✓ {c.name} {c.caseNo?`(${c.caseNo})`:""}</div>:null;})()}
           </div>
-          {/* 日期 + 聯繫方式 + 次數 同一行；手機上改成兩行，見 qr-row */}
-          <div className="qr-row" style={{display:"grid",gridTemplateColumns:"1fr 1fr 64px 64px",gap:8}}>
+          {/* 日期 + 聯繫方式 + 服務人次 同一行；次數一律存 1，不用輸入；手機上改成兩行，見 qr-row */}
+          <div className="qr-row" style={{display:"grid",gridTemplateColumns:"1fr 1fr 64px",gap:8}}>
             <div>
               <label style={{fontSize:11,color:C.muted,display:"block",marginBottom:3,fontWeight:500}}>日期</label>
               <input type="date" value={form.date} onChange={e=>fld("date",e.target.value)} style={inp({fontSize:13})}/>
@@ -849,10 +866,6 @@ function QuickRecordPanel({data,setData,onSave,setView}){
               <select value={form.contactMethod} onChange={e=>{const v=e.target.value;fld("contactMethod",v);fld("timeRange","");if(v==="家訪"&&!form.serviceLocation)fld("serviceLocation","案家");}} style={inp({fontSize:13})}>
                 {["電訪","家訪","晤談","外訪","代辦","陪同","簡訊","個研","函件","其他"].map(m=><option key={m}>{m}</option>)}
               </select>
-            </div>
-            <div>
-              <label style={{fontSize:11,color:C.muted,display:"block",marginBottom:3,fontWeight:500}}>次數</label>
-              <CountInput value={form.contactCount} onChange={v=>fld("contactCount",v)} style={inp({fontSize:13})}/>
             </div>
             <div>
               <label style={{fontSize:11,color:C.muted,display:"block",marginBottom:3,fontWeight:500}}>服務人次</label>
@@ -899,7 +912,7 @@ function QuickRecordPanel({data,setData,onSave,setView}){
                   <div key={pi} style={{display:"flex",alignItems:"center",gap:4,padding:"4px 10px",borderRadius:20,background:"#EEF7F3",border:`1px solid ${C.primary}`,fontSize:12}}>
                     <span style={{color:C.muted,fontSize:11}}>{p.type}</span>
                     {p.name&&<span style={{color:C.text,fontWeight:600}}>{p.name}</span>}
-                    <button onClick={()=>fld("contactPersons",(form.contactPersons||[]).filter((_,i)=>i!==pi))}
+                    <button onClick={()=>setPersons((form.contactPersons||[]).filter((_,i)=>i!==pi))}
                       style={{background:"none",border:"none",cursor:"pointer",color:C.muted,fontSize:13,padding:0,lineHeight:1,marginLeft:2}}>✕</button>
                   </div>
                 ))}
@@ -920,14 +933,14 @@ function QuickRecordPanel({data,setData,onSave,setView}){
                 </select>
               </div>
               <div>
-                <input id="q-pname-new" list="resource-names" placeholder="姓名或單位名稱" style={inp({fontSize:13})} onChange={e=>setQpTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("q-ptype-new")?.value;const n=(e.target.value||"").trim();if(!t)return;fld("contactPersons",[...(form.contactPersons||[]),{type:t,name:n}]);document.getElementById("q-ptype-new").value="";setQpType("");e.target.value="";setQpTyped(false);}}}/>
+                <input id="q-pname-new" list="resource-names" placeholder="姓名或單位名稱" style={inp({fontSize:13})} onChange={e=>setQpTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("q-ptype-new")?.value;const n=(e.target.value||"").trim();if(!t)return;setPersons([...(form.contactPersons||[]),{type:t,name:n}]);document.getElementById("q-ptype-new").value="";setQpType("");e.target.value="";setQpTyped(false);}}}/>
                 <ContactNameList id="resource-names" data={data} caseId={form.caseId} type={qpType} exclude={form.contactPersons} typed={qpTyped}/>
               </div>
               <button onClick={()=>{
                 const t=document.getElementById("q-ptype-new")?.value;
                 const n=(document.getElementById("q-pname-new")?.value||"").trim();
                 if(!t)return;
-                fld("contactPersons",[...(form.contactPersons||[]),{type:t,name:n}]);
+                setPersons([...(form.contactPersons||[]),{type:t,name:n}]);
                 document.getElementById("q-ptype-new").value="";
                 setQpType("");
                 document.getElementById("q-pname-new").value="";
@@ -2368,7 +2381,7 @@ function CaseViewModal({c, caseRecords, levelHistory, setData, onSave, onDelete,
                     <span style={{fontSize:11,padding:"2px 8px",borderRadius:20,background:"#E8F0FB",color:"#3A5FAA",fontWeight:500}}>{r.contactMethod}</span>
                     {r.contactPerson&&<span style={{fontSize:12,color:C.muted}}>{r.contactPerson}</span>}
                     {r.resourceUnit&&<span style={{fontSize:12,color:C.muted}}>・{r.resourceUnit}</span>}
-                    <span style={{fontSize:12,color:C.muted,marginLeft:"auto"}}>×{r.contactCount||1}次</span>
+                    {fixCount(r.contactCount)!=="1"&&<span style={{fontSize:12,color:C.muted,marginLeft:"auto"}}>×{fixCount(r.contactCount)}次</span>}
                   </div>
                   {r.content&&<div style={{fontSize:12,color:C.text,lineHeight:1.7,whiteSpace:"pre-wrap"}}>{r.content}</div>}
                 </div>
@@ -4082,10 +4095,6 @@ function CaseRecordsModal({caseData,caseRecords,setData,onSave,onDelete,onClose}
                 </select>
               </div>
               <div>
-                <Label>聯繫次數</Label>
-                <CountInput value={addRec.contactCount} onChange={v=>fldAdd("contactCount",v)} style={{...inp(),width:72}}/>
-              </div>
-              <div>
                 <Label>服務人次</Label>
                 <CountInput value={addRec.serviceCount} onChange={v=>fldAdd("serviceCount",v)} style={{...inp(),width:72}}/>
               </div>
@@ -4180,7 +4189,7 @@ function CaseRecordsModal({caseData,caseRecords,setData,onSave,onDelete,onClose}
               <td style={{padding:"8px 12px"}}><input value={editRec.contactPerson||""} onChange={e=>fldEdit("contactPerson",e.target.value)} placeholder="聯繫對象" style={{...inp(),fontSize:13,padding:"6px 8px"}}/></td>
               <td style={{padding:"8px 12px"}}><input value={editRec.resourceUnit||""} onChange={e=>fldEdit("resourceUnit",e.target.value)} placeholder="資源聯繫單位" style={{...inp(),fontSize:13,padding:"6px 8px"}}/></td>
               <td style={{padding:"8px 12px"}}><select value={editRec.contactMethod||"電訪"} onChange={e=>{const v=e.target.value;fldEdit("contactMethod",v);if(v==="家訪"&&!editRec.serviceLocation)fldEdit("serviceLocation","案家");}} style={{...inp(),fontSize:13,padding:"6px 8px"}}>{CONTACT_METHODS.map(m=><option key={m}>{m}</option>)}</select></td>
-              <td style={{padding:"8px 12px"}}><CountInput value={editRec.contactCount} onChange={v=>fldEdit("contactCount",v)} style={{...inp(),fontSize:13,padding:"6px 8px",width:64}}/></td>
+              <td style={{padding:"8px 12px"}}>{fixCount(r.contactCount)!=="1"?<CountInput value={editRec.contactCount} onChange={v=>fldEdit("contactCount",v)} style={{...inp(),fontSize:13,padding:"6px 8px",width:64}}/>:<span style={{color:C.muted}}>1</span>}</td>
               <td style={{padding:"8px 12px",whiteSpace:"nowrap"}}><div style={{display:"flex",gap:6}}><button onClick={handleEdit} style={{padding:"5px 12px",borderRadius:6,background:C.primary,color:"#fff",border:"none",cursor:"pointer",fontSize:12,fontFamily:font}}>儲存</button><button onClick={()=>setEditId(null)} style={{padding:"5px 10px",borderRadius:6,background:C.cardAlt,color:C.text,border:`1px solid ${C.border}`,cursor:"pointer",fontSize:12,fontFamily:font}}>取消</button></div></td>
             </tr>
                   : (
@@ -4219,7 +4228,7 @@ function CaseRecordsModal({caseData,caseRecords,setData,onSave,onDelete,onClose}
                   <span>👤 {viewRec.contactPerson||"—"}</span>
                   <span>🏢 {viewRec.resourceUnit||"—"}</span>
                   <span><MethodBadge m={viewRec.contactMethod||"電訪"}/></span>
-                  <span>×{viewRec.contactCount||1} 次</span>
+                  {fixCount(viewRec.contactCount)!=="1"&&<span>×{fixCount(viewRec.contactCount)} 次</span>}
                 </div>
                 <div style={{fontSize:14,color:C.text,lineHeight:1.85,whiteSpace:"pre-wrap",wordBreak:"break-word",background:C.card,borderRadius:10,padding:"14px 18px",border:`1px solid ${C.border}`,minHeight:80}}>
                   {viewRec.content||<span style={{color:C.border}}>（無聯繫內容）</span>}
@@ -4498,6 +4507,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
   const [filterMethod,setFilterMethod]=useState(null);
   const [searchQuery,setSearchQuery]=useState("");
   const [onlyUnsys,setOnlyUnsys]=useState(false); // 只看還沒登打的紀錄
+  const [onlyGap,setOnlyGap]=useState(false); // 只看服務人次和聯繫對象人數對不上的紀錄
   const [viewId,setViewId]=useState(null);
   const [showCheck,setShowCheck]=useState(false);
   const [mrMore,setMrMore]=useState(false); // 手機上「更多」按鈕展開
@@ -4762,6 +4772,8 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
 
   const [editRec,setEditRec]=useState({});
   const fldEdit=(k,v)=>setEditRec(r=>({...r,[k]:v}));
+  // 加或刪聯繫對象時，服務人次一起改成人數；全部刪光時回到 1
+  const setEditPersons=ps=>setEditRec(r=>({...r,contactPersons:ps,serviceCount:String(Math.max(1,ps.length))}));
 
   const handleSave=async()=>{
     const updated={...editRec,contactCount:fixCount(editRec.contactCount),serviceCount:fixCount(editRec.serviceCount),lastModified:toDay()};
@@ -5159,6 +5171,8 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
   // 本月登打紀錄完成度：用無條件捨去，全部勾完才會是 100%
   const sysDone=records.filter(r=>r.caseSysDone).length;
   const sysPct=records.length?Math.floor(sysDone/records.length*100):0;
+  // 服務人次和聯繫對象人數對不上的筆數
+  const gapN=records.filter(r=>svcCountGap(r)).length;
 
   // 個案名稱對照
   const caseName=id=>data.cases.find(c=>c.id===id)?.name||"（未知）";
@@ -5625,14 +5639,24 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                   {onlyUnsys?"顯示全部 ✕":`只看未登打 ${records.length-sysDone} 筆`}
                 </button>
               )}
+              {(onlyGap||gapN>0)&&(
+                <button className="mr-gap-btn" onClick={()=>setOnlyGap(v=>!v)} title="服務人次和聯繫對象人數不一樣的紀錄"
+                  style={{padding:"4px 12px",borderRadius:20,cursor:"pointer",fontSize:12,fontWeight:600,fontFamily:font,whiteSpace:"nowrap",
+                    border:`1px solid ${C.danger}`,background:onlyGap?C.danger:"#FFF0F0",color:onlyGap?"#fff":C.danger}}>
+                  {onlyGap?`人次對不上 ${gapN} 筆 ✕`:`人次對不上 ${gapN} 筆`}
+                </button>
+              )}
             </div>
             {onlyUnsys&&sysDone===records.length&&(
               <div style={{padding:"20px",textAlign:"center",fontSize:13,color:"#2A9D5C",borderBottom:`1px solid ${C.border}`}}>本月紀錄都已登打完成</div>
             )}
+            {onlyGap&&gapN===0&&(
+              <div className="mr-gap-done" style={{padding:"20px",textAlign:"center",fontSize:13,color:"#2A9D5C",borderBottom:`1px solid ${C.border}`}}>本月紀錄的服務人次都和聯繫對象人數一樣</div>
+            )}
             <div className="mr-head" style={{padding:"12px 20px",background:C.cardAlt,borderBottom:`1px solid ${C.border}`,display:"grid",gridTemplateColumns:"56px 90px 80px 90px 70px 1fr auto",gap:8,fontSize:11,fontWeight:700,color:C.muted,letterSpacing:"0.04em"}}>
-              <span style={{textAlign:"center",whiteSpace:"nowrap"}}>登打紀錄</span><span>日期</span><span>個案</span><span>聯繫對象</span><span>方式／次數</span><span>內容</span><span></span>
+              <span style={{textAlign:"center",whiteSpace:"nowrap"}}>登打紀錄</span><span>日期</span><span>個案</span><span>聯繫對象</span><span>方式</span><span>內容</span><span></span>
             </div>
-            {(filterMethod||searchQuery||onlyUnsys?records.filter(r=>(filterMethod?r.contactMethod===filterMethod:true)&&(searchQuery?(caseName(r.caseId).includes(searchQuery)||(caseNo(r.caseId).includes(searchQuery))):true)&&(onlyUnsys?!r.caseSysDone:true)):records).map((r,i)=>(
+            {(filterMethod||searchQuery||onlyUnsys||onlyGap?records.filter(r=>(filterMethod?r.contactMethod===filterMethod:true)&&(searchQuery?(caseName(r.caseId).includes(searchQuery)||(caseNo(r.caseId).includes(searchQuery))):true)&&(onlyUnsys?!r.caseSysDone:true)&&(onlyGap?!!svcCountGap(r):true)):records).map((r,i)=>(
               editId===r.id
               ? <div key={r.id} style={{padding:"14px 20px",borderBottom:`1px solid ${C.border}`,background:"#F8F5F0",display:"flex",flexDirection:"column",gap:10,borderLeft:`3px solid ${C.accent}`}}>
                   <div style={{fontSize:12,fontWeight:600,color:C.accent,marginBottom:2}}>編輯紀錄 — {caseName(r.caseId)}</div>
@@ -5648,13 +5672,17 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                           {["電訪","家訪","晤談","外訪","代辦","陪同","簡訊","個研","函件","其他"].map(m=><option key={m}>{m}</option>)}
                         </select>
                       </div>
+                      {/* 次數一律存 1，輸入框藏起來；舊紀錄次數不是 1 的才顯示，才改得到 */}
+                      {fixCount(r.contactCount)!=="1"&&(
                       <div style={{flex:1}}>
                         <label style={{fontSize:11,color:C.muted,display:"block",marginBottom:3}}>聯繫次數</label>
                         <CountInput value={editRec.contactCount} onChange={v=>fldEdit("contactCount",v)} style={{...inp(),fontSize:13}}/>
                       </div>
+                      )}
                       <div style={{flex:1}}>
                         <label style={{fontSize:11,color:C.muted,display:"block",marginBottom:3}}>服務人次</label>
                         <CountInput value={editRec.serviceCount} onChange={v=>fldEdit("serviceCount",v)} style={{...inp(),fontSize:13}}/>
+                        {(g=>g&&<div className="mr-gap-hint" style={{fontSize:11,color:C.danger,marginTop:3,whiteSpace:"nowrap"}}>{g.persons===0?"還沒填聯繫對象":`聯繫對象 ${g.persons} 人`}</div>)(svcCountGap(editRec))}
                       </div>
                     </div>
                     {["家訪","晤談","外訪","陪同"].includes(editRec.contactMethod)&&(
@@ -5695,7 +5723,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                             <div key={pi} style={{display:"flex",alignItems:"center",gap:4,padding:"4px 10px",borderRadius:20,background:"#EEF7F3",border:`1px solid ${C.primary}`,fontSize:12}}>
                               <span style={{color:C.muted,fontSize:11}}>{p.type}</span>
                               {p.name&&<span style={{color:C.text,fontWeight:600}}>{p.name}</span>}
-                              <button onClick={()=>fldEdit("contactPersons",(editRec.contactPersons||[]).filter((_,i)=>i!==pi))}
+                              <button onClick={()=>setEditPersons((editRec.contactPersons||[]).filter((_,i)=>i!==pi))}
                                 style={{background:"none",border:"none",cursor:"pointer",color:C.muted,fontSize:13,padding:0,lineHeight:1,marginLeft:2}}>✕</button>
                             </div>
                           ))}
@@ -5712,13 +5740,13 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                           <option value="鄰居">鄰居</option>
                           <option value="其他">其他</option>
                         </select>
-                        <input id="mr-edit-pname" list="resource-names-edit" placeholder="姓名或單位名稱" style={{...inp(),fontSize:13}} onChange={e=>setMrPTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("mr-edit-ptype")?.value;const n=(e.target.value||"").trim();if(!t)return;fldEdit("contactPersons",[...(editRec.contactPersons||[]),{type:t,name:n}]);document.getElementById("mr-edit-ptype").value="";setMrPType("");e.target.value="";setMrPTyped(false);}}}/>
+                        <input id="mr-edit-pname" list="resource-names-edit" placeholder="姓名或單位名稱" style={{...inp(),fontSize:13}} onChange={e=>setMrPTyped(!!e.target.value.trim())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const t=document.getElementById("mr-edit-ptype")?.value;const n=(e.target.value||"").trim();if(!t)return;setEditPersons([...(editRec.contactPersons||[]),{type:t,name:n}]);document.getElementById("mr-edit-ptype").value="";setMrPType("");e.target.value="";setMrPTyped(false);}}}/>
                         <ContactNameList id="resource-names-edit" data={data} caseId={editRec.caseId} type={mrPType} exclude={editRec.contactPersons} typed={mrPTyped}/>
                         <button onClick={()=>{
                           const t=document.getElementById("mr-edit-ptype")?.value;
                           const n=(document.getElementById("mr-edit-pname")?.value||"").trim();
                           if(!t)return;
-                          fldEdit("contactPersons",[...(editRec.contactPersons||[]),{type:t,name:n}]);
+                          setEditPersons([...(editRec.contactPersons||[]),{type:t,name:n}]);
                           document.getElementById("mr-edit-ptype").value="";
                           setMrPType("");
                           document.getElementById("mr-edit-pname").value="";
@@ -5762,9 +5790,9 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                     <span className="mr-who" style={{color:C.muted,fontSize:12,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{(r.contactPersons&&r.contactPersons.length>0)?r.contactPersons.map(p=>p.type+(p.name?" "+p.name:"")).join("、"):(r.contactPersonType?r.contactPersonType+(r.contactPerson?" "+r.contactPerson:""):r.contactPerson||"—")}</span>
                     <span className="mr-method" style={{fontSize:11,whiteSpace:"nowrap"}}>
                       <span style={{padding:"2px 7px",borderRadius:20,background:"#EEF7F3",color:C.primary,fontWeight:600}}>{r.contactMethod||"—"}</span>
-                      <span style={{color:C.muted,marginLeft:4}}>{"x"}{r.contactCount||1}</span>
+                      {fixCount(r.contactCount)!=="1"&&<span style={{color:C.muted,marginLeft:4}}>{"x"}{fixCount(r.contactCount)}</span>}
                     </span>
-                    <span className="mr-content" style={{color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.content||"—"}</span>
+                    <span className="mr-content" style={{color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{(g=>g&&<span className="mr-gap" title="服務人次要等於聯繫對象人數" style={{display:"inline-block",marginRight:6,padding:"1px 7px",borderRadius:20,background:"#FFF0F0",color:C.danger,border:"1px solid #ECC8C8",fontSize:11,fontWeight:600}}>{g.persons===0?"沒填聯繫對象":`對象 ${g.persons} 人・人次 ${g.svc}`}</span>)(svcCountGap(r))}{r.content||"—"}</span>
                     <button className="mr-edit" onClick={e=>{e.stopPropagation();setEditId(r.id);setEditRec({...r,contactPersons:r.contactPersons||[]});}}
                       style={{padding:"4px 10px",borderRadius:6,border:`1px solid ${C.border}`,background:C.card,cursor:"pointer",fontSize:12,color:C.muted,fontFamily:font,whiteSpace:"nowrap"}}>
                       {"✏️"}
@@ -5777,7 +5805,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                         <span>{"個案: "+caseName(r.caseId)}</span>
                         {(r.contactPersons&&r.contactPersons.length>0)?r.contactPersons.map((p,pi)=><span key={pi}>{p.type+(p.name?" "+p.name:"")}</span>):(r.contactPersonType&&<span>{r.contactPersonType+(r.contactPerson?" "+r.contactPerson:"")}</span>)}
                         <span style={{padding:"1px 8px",borderRadius:20,background:"#EEF7F3",color:C.primary,fontWeight:600}}>{r.contactMethod}</span>
-                        <span>{"x"+(r.contactCount||1)}</span>
+                        {fixCount(r.contactCount)!=="1"&&<span>{"x"+fixCount(r.contactCount)}</span>}
                       </div>
                       <div style={{whiteSpace:"pre-wrap"}}>{r.content||"—"}</div>
                     </div>
@@ -5785,12 +5813,12 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                 </div>
             ))}
             {(()=>{
-              const shown=(filterMethod||searchQuery||onlyUnsys)?records.filter(r=>(filterMethod?r.contactMethod===filterMethod:true)&&(searchQuery?(caseName(r.caseId).includes(searchQuery)||caseNo(r.caseId).includes(searchQuery)):true)&&(onlyUnsys?!r.caseSysDone:true)):records;
+              const shown=(filterMethod||searchQuery||onlyUnsys||onlyGap)?records.filter(r=>(filterMethod?r.contactMethod===filterMethod:true)&&(searchQuery?(caseName(r.caseId).includes(searchQuery)||caseNo(r.caseId).includes(searchQuery)):true)&&(onlyUnsys?!r.caseSysDone:true)&&(onlyGap?!!svcCountGap(r):true)):records;
               const shownCount=shown.reduce((s,r)=>s+parseInt(r.serviceCount||1),0);
               const shownCases=new Set(shown.map(r=>r.caseId)).size;
               return(
                 <div style={{padding:"12px 20px",background:C.cardAlt,borderTop:`2px solid ${C.border}`,fontSize:12,color:C.muted,display:"flex",gap:20,flexWrap:"wrap"}}>
-                  <span>合計 <strong style={{color:C.text}}>{shown.length}</strong> 筆紀錄{filterMethod||onlyUnsys?" (篩選中)":""}</span>
+                  <span>合計 <strong style={{color:C.text}}>{shown.length}</strong> 筆紀錄{filterMethod||onlyUnsys||onlyGap?" (篩選中)":""}</span>
                   <span>服務人次 <strong style={{color:C.accent}}>{shownCount}</strong> 次</span>
                   <span>涉及個案 <strong style={{color:"#4A6E8A"}}>{shownCases}</strong> 人</span>
                 </div>
