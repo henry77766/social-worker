@@ -4468,6 +4468,61 @@ function BookPicker({book,newEntries,initQuery,title,onPick,onClose,onCreate,onD
   );
 }
 
+// ── 本月新增個案：開案時間落在這個月的個案，只讀取不修改資料 ──
+// 開案時間空白或不是日期格式的個案不會列出，另外列出筆數和名字，方便回個案編輯補
+function NewCasesPanel({cases,monthStr,monthLabel,onOpen}){
+  const all=cases||[];
+  const list=all.filter(c=>ispIsDate(c.openDate)&&c.openDate.startsWith(monthStr+"-"))
+    .sort((a,b)=>a.openDate.localeCompare(b.openDate)||String(a.name||"").localeCompare(String(b.name||""),"zh-Hant"));
+  const noDate=all.filter(c=>!String(c.openDate||"").trim()).length;
+  const badDate=all.filter(c=>String(c.openDate||"").trim()&&!ispIsDate(c.openDate));
+  const byStatus={};
+  list.forEach(c=>{const s=c.status||"未填案況";byStatus[s]=(byStatus[s]||0)+1;});
+  const th={padding:"6px 10px",textAlign:"left",color:"#5A3F80",fontWeight:600};
+  const td={padding:"6px 10px",color:C.text};
+  return(
+    <div style={{background:"#F6F1FB",border:"2px solid #7A5AA0",borderRadius:12,padding:20,marginBottom:20}}>
+      <div style={{fontSize:15,fontWeight:700,color:"#5A3F80",marginBottom:4}}>👤 {monthLabel}新增個案 — {list.length} 人</div>
+      {list.length>0&&<div style={{fontSize:12,color:C.muted,marginBottom:12}}>{Object.entries(byStatus).map(([s,n])=>`${s} ${n} 人`).join("、")}</div>}
+      {list.length===0
+        ?<div style={{fontSize:13,color:C.muted,padding:"10px 4px"}}>沒有開案時間在這個月的個案</div>
+        :<div style={{background:C.card,borderRadius:8,overflow:"hidden",border:`1px solid ${C.border}`}}>
+          <table className="ph-tbl" style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+            <thead>
+              <tr style={{background:"#EEE5F7"}}>
+                <th style={th}>個案</th>
+                <th style={th}>案號</th>
+                <th style={th}>開案時間</th>
+                <th style={{...th,textAlign:"center"}}>案況</th>
+                <th style={{...th,textAlign:"center"}}>現在等級</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map(c=>(
+                <tr key={c.id} style={{borderBottom:`1px solid ${C.border}`}}>
+                  <td style={td} data-no={c.caseNo||""}>
+                    <span className="nc-name" onClick={()=>onOpen&&onOpen(c.id)} title="看個案資料" style={{fontWeight:600,color:C.primary,cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted"}}>{c.name||"未填姓名"}</span>
+                  </td>
+                  <td style={{...td,color:C.muted,fontSize:11}}>{c.caseNo||"—"}</td>
+                  <td style={td}>{fmtDate(c.openDate)}</td>
+                  <td style={{...td,textAlign:"center",color:C.muted,fontSize:11}}>{c.status||"—"}</td>
+                  <td style={{...td,textAlign:"center"}}>{c.changeLevel||<span style={{color:C.muted}}>—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>}
+      {badDate.length>0&&<div className="nc-bad" style={{fontSize:12,color:"#A03030",background:"#FFF0F0",border:"1px solid #ECC8C8",borderRadius:8,padding:"6px 10px",marginTop:10}}>
+        開案時間不是日期格式，沒有列入：{badDate.map((c,i)=><React.Fragment key={c.id}>{i?"、":""}<span className="nc-badname" onClick={()=>onOpen&&onOpen(c.id)} style={{cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted"}}>{c.name||"未填姓名"}</span>「{c.openDate}」</React.Fragment>)}。點姓名打開個案資料，再按編輯重新選開案時間
+      </div>}
+      <div style={{fontSize:11,color:C.muted,marginTop:10,lineHeight:1.6}}>
+        💡 依個案的「開案時間」判斷，可以用上方的月份切換看其他月。在個案管理新增個案時，開案時間預設是當天，所以待評估、不開案的個案也會列出來，請看案況欄。點姓名可以看個案資料。
+        {noDate>0&&<><br/>另有 {noDate} 案沒有填開案時間，不會列出。</>}
+      </div>
+    </div>
+  );
+}
+
 function MonthlyReport({data,setData,onSave,onDelete,userName}){
   const now=new Date();
   // 點個案名跳出個案小視窗；從小視窗按編輯會打開編輯視窗，存檔或取消後回到小視窗
@@ -4514,6 +4569,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
   const [showHomeVisit,setShowHomeVisit]=useState(false);
   const [showResources,setShowResources]=useState(false);
   const [showRecon,setShowRecon]=useState(false);
+  const [showNewCases,setShowNewCases]=useState(false); // 本月新增個案名單
   const [expandedResource,setExpandedResource]=useState(null);
   // ── 資源總冊對應：總冊只放在瀏覽器記憶體，不存資料庫；對應關係存 resourceMap ──
   const [rbBook,setRbBook]=useState(()=>window._rbBookCache||null);
@@ -5238,6 +5294,10 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
             style={{padding:"7px 16px",borderRadius:8,border:`1px solid ${showRecon?"#5E8A5A":C.border}`,background:showRecon?"#5E8A5A":"transparent",color:showRecon?"#fff":C.muted,cursor:"pointer",fontSize:12,fontFamily:font,fontWeight:600,display:"flex",alignItems:"center",gap:6}}>
             🧾 {showRecon?"隱藏比對":"比對主管名單"}
           </button>
+          <button className="mr-deskbtn" onClick={()=>setShowNewCases(v=>!v)}
+            style={{padding:"7px 16px",borderRadius:8,border:`1px solid ${showNewCases?"#7A5AA0":C.border}`,background:showNewCases?"#7A5AA0":"transparent",color:showNewCases?"#fff":C.muted,cursor:"pointer",fontSize:12,fontFamily:font,fontWeight:600,display:"flex",alignItems:"center",gap:6}}>
+            👤 {showNewCases?"隱藏新增":"本月新增"}
+          </button>
           <button className="mr-morebtn" onClick={()=>setMrMore(v=>!v)}
             style={{padding:"7px 14px",borderRadius:8,border:`1px solid ${C.border}`,background:"transparent",color:C.muted,cursor:"pointer",fontSize:12,fontFamily:font,whiteSpace:"nowrap"}}>
             {mrMore?"收起":"⋯ 更多"}
@@ -5262,6 +5322,7 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
       </div>
 
       {showRecon&&<CaseReconcile data={data} setData={setData} onSave={onSave} userName={userName}/>}
+      {showNewCases&&<NewCasesPanel cases={data.cases} monthStr={monthStr} monthLabel={`民${rocYear}年${month}月`} onOpen={id=>setQuickId(id)}/>}
 
       {/* 家訪統計面板 */}
       {showHomeVisit&&(
