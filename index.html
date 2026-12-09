@@ -4922,6 +4922,15 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
     await onSave("caseRecords",updated);
     setEditId(null);
   };
+  // 刪除紀錄：先跳確認，已勾登打紀錄的另外提醒
+  const handleDel=async()=>{
+    const r=(data.caseRecords||[]).find(x=>x.id===editId);if(!r)return;
+    const what=`${fmtDate(r.date)}・${caseName(r.caseId)}・${r.contactMethod||"未填方式"}`;
+    if(!confirm(`確定刪除 ${what} 這筆紀錄？${r.caseSysDone?"\n這筆已經勾了登打紀錄。":""}\n刪除後沒辦法復原。`))return;
+    setData(d=>({...d,caseRecords:(d.caseRecords||[]).filter(x=>x.id!==r.id)}));
+    setEditId(null);setViewId(v=>v===r.id?null:v);
+    if(onDelete)await onDelete("caseRecords",r.id);
+  };
 
   // 登打紀錄勾選：只切換這個勾選，不改 lastModified
   const toggleCaseSys=async(r)=>{
@@ -5920,7 +5929,10 @@ function MonthlyReport({data,setData,onSave,onDelete,userName}){
                       <textarea value={editRec.content||""} onChange={e=>fldEdit("content",e.target.value)} rows={3} style={{...inp(),fontSize:13,resize:"vertical",lineHeight:1.6}}/>
                     </div>
                   </div>
-                  <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
+                  <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                    {/* 刪除放在左邊，和儲存分開，避免按錯 */}
+                    <button onClick={handleDel} style={{padding:"6px 12px",borderRadius:8,border:"1px solid #ECC8C8",background:"#FFF6F6",color:C.danger,cursor:"pointer",fontSize:13,fontFamily:font,whiteSpace:"nowrap"}}>🗑 刪除</button>
+                    <div style={{flex:1}}/>
                     <button onClick={()=>setEditId(null)} style={{padding:"6px 16px",borderRadius:8,border:`1px solid ${C.border}`,background:C.card,cursor:"pointer",fontSize:13,fontFamily:font}}>取消</button>
                     <button onClick={handleSave} style={{padding:"6px 18px",borderRadius:8,border:"none",background:C.primary,color:"#fff",cursor:"pointer",fontSize:13,fontFamily:font,fontWeight:600}}>儲存</button>
                   </div>
