@@ -2534,9 +2534,18 @@ function govRecPlan(rows,cases,existing,cutoff,start){
   const keep=rows.filter(x=>best[sig(x)].file===x.file);
   const byId=new Map((cases||[]).filter(c=>c.idNo).map(c=>[String(c.idNo).trim().toUpperCase(),c]));
   const keyOf=(caseId,date,method,content)=>[caseId,date,method,(content||"").trim()].join("|");
-  const have={};(existing||[]).forEach(r=>{const k=keyOf(r.caseId,r.date,r.contactMethod||"",r.content);have[k]=(have[k]||0)+1;});
-  const plan={ok:[],late:[],early:[],dup:[],noId:[],noCase:[],sameFile:rows.length-keep.length};
-  const noCase=new Map(),seen={};
+  // 系統裡的紀錄依「個案、日期、方式、內容」分組，比對到一筆就用掉一筆
+  const exact={};(existing||[]).forEach(r=>{const k=keyOf(r.caseId,r.date,r.contactMethod||"",r.content);(exact[k]=exact[k]||[]).push(r);});
+  const used=new Set();
+  const take=(list,x)=>{
+    const free=(list||[]).filter(r=>!used.has(r.id));if(!free.length)return null;
+    // 同一份檔案、同一列匯入的優先，拆開的列再看方式
+    const r=free.find(r=>r.importFile===x.file&&r.importRow===x.rowNo&&r.contactMethod===x.contactMethod)
+      ||free.find(r=>r.importFile===x.file&&r.importRow===x.rowNo)||free[0];
+    used.add(r.id);return r;
+  };
+  const plan={ok:[],late:[],early:[],dup:[],edited:[],noId:[],noCase:[],sameFile:rows.length-keep.length};
+  const noCase=new Map(),cand=[];
   // 先把勾了好幾種服務方式的列拆開，後面的筆數都是拆開後的筆數
   keep.flatMap(x=>govRecMethods(x).map(mm=>({...x,...mm}))).forEach(x=>{
     if(x.date>=cutoff){plan.late.push(x);return;}
@@ -2547,10 +2556,26 @@ function govRecPlan(rows,cases,existing,cutoff,start){
       if(!noCase.has(x.id))noCase.set(x.id,{id:x.id,name:"",rows:[]});
       const g=noCase.get(x.id);if(!g.name&&x.name)g.name=x.name;g.rows.push(x);return;
     }
-    const k=keyOf(c.id,x.date,x.contactMethod,x.content);
-    seen[k]=(seen[k]||0)+1;
-    if(seen[k]<=(have[k]||0))plan.dup.push(x);else plan.ok.push({...x,c});
+    cand.push({...x,c});
   });
+  // 第一輪：內容完全一樣的，當成已經在系統裡
+  const rest=[];
+  cand.forEach(x=>{if(take(exact[keyOf(x.c.id,x.date,x.contactMethod,x.content)],x))plan.dup.push(x);else rest.push(x);});
+  // 第二輪：剩下的列如果有之前從月報表匯入、同個案同一天的紀錄，多半是匯入後改過內容，略過並列出來讓使用者確認
+  // 依序找：同一份檔案同一列、方式也一樣的；同一份檔案同一列的；同一天同方式的。舊版匯入的紀錄沒有記列號，只能靠最後一種
+  const imported=(existing||[]).filter(r=>r.importedFrom==="政府月報表");
+  const byDay={};imported.forEach(r=>{const k=r.caseId+"|"+r.date;(byDay[k]=byDay[k]||[]).push(r);});
+  const sameRow=(r,x)=>r.importFile===x.file&&r.importRow===x.rowNo;
+  const sameMethod=(r,x)=>(r.contactMethod||"")===x.contactMethod;
+  let left=rest;
+  [(r,x)=>sameRow(r,x)&&sameMethod(r,x),sameRow,sameMethod].forEach(ok=>{
+    left=left.filter(x=>{
+      const r=take((byDay[x.c.id+"|"+x.date]||[]).filter(r=>ok(r,x)),x);
+      if(r){plan.edited.push({...x,was:r});return false;}
+      return true;
+    });
+  });
+  plan.ok.push(...left);
   plan.noCase=[...noCase.values()];
   return plan;
 }
@@ -2578,27 +2603,31 @@ function GovRecordImportModal({data,setData,onClose,userName}){
         setErr(not.length?`選的檔案不是政府月報表：${not.join("、")} 的服務方式欄位表頭對不上，已經略過。請改選政府月報表的檔案。`:"檔案裡找不到資料列。請確認是政府月報表的格式：A 欄身分證字號、B 欄日期、AS 欄提供內容說明。");
         setRows(null);return;
       }
-      setRows(all);setHeads(hs);setFileNames(fs.map(f=>f.name));
+      setRows(all);setHeads(hs);setFileNames(fs.map(f=>f.name));setWithEdited(false);setShowAllEdited(false);
     }catch(ex){console.error(ex);setErr("讀取失敗："+ex.message);setRows(null);}
   };
   const plan=React.useMemo(()=>rows?govRecPlan(rows,data.cases,data.caseRecords,cutoff,start):null,[rows,data.cases,data.caseRecords,cutoff,start]);
+  // 匯入後改過的紀錄預設不匯入；使用者確認那些其實是漏掉的，才一起匯入
+  const [withEdited,setWithEdited]=useState(false);
+  const [showAllEdited,setShowAllEdited]=useState(false);
+  const toImport=plan?(withEdited?[...plan.ok,...plan.edited]:plan.ok):[];
   const rocYm=ym=>{const [y,m]=ym.split("-");return `${parseInt(y)-1911}年${parseInt(m)}月`;};
-  const byMonth=plan?Object.entries(plan.ok.reduce((a,x)=>{const k=x.date.slice(0,7);a[k]=(a[k]||0)+1;return a;},{})).sort():[];
-  const inferredN=plan?plan.ok.filter(x=>x.inferred).length:0;
-  const noContentN=plan?plan.ok.filter(x=>!x.content).length:0;
-  const splitRows=plan?plan.ok.filter(x=>x.parts>1&&x.part===0).length:0; // 勾了兩種以上服務方式的列
-  const splitExtra=plan?plan.ok.filter(x=>x.part>0).length:0;               // 拆開後多出來的筆數
-  const mailedN=plan?plan.ok.filter(x=>x.mailed).length:0;
-  const byYear=plan?Object.entries(plan.ok.reduce((a,x)=>{const k=x.date.slice(0,4);a[k]=(a[k]||0)+1;return a;},{})).sort():[];
+  const byMonth=plan?Object.entries(toImport.reduce((a,x)=>{const k=x.date.slice(0,7);a[k]=(a[k]||0)+1;return a;},{})).sort():[];
+  const inferredN=plan?toImport.filter(x=>x.inferred).length:0;
+  const noContentN=plan?toImport.filter(x=>!x.content).length:0;
+  const splitRows=plan?toImport.filter(x=>x.parts>1&&x.part===0).length:0; // 勾了兩種以上服務方式的列
+  const splitExtra=plan?toImport.filter(x=>x.part>0).length:0;               // 拆開後多出來的筆數
+  const mailedN=plan?toImport.filter(x=>x.mailed).length:0;
+  const byYear=plan?Object.entries(toImport.reduce((a,x)=>{const k=x.date.slice(0,4);a[k]=(a[k]||0)+1;return a;},{})).sort():[];
   const notReport=heads.filter(h=>h.notReport);
   const headChecks=heads.filter(h=>!h.notReport).map(h=>({h,checks:govRecCheckHead(h)}));
   const headBad=headChecks.some(x=>x.checks.some(c=>!c.ok));
   const doImport=async()=>{
-    if(!plan||!plan.ok.length)return;
+    if(!plan||!toImport.length)return;
     setBusy(true);
     const batchId="gov-"+Date.now().toString(36), now=new Date().toISOString(), today=toDay();
     // 一次產生很多筆時 uid() 可能撞號，後面加上序號
-    const recs=plan.ok.map((x,i)=>({id:uid()+"-"+i,caseId:x.c.id,date:x.date,contactMethod:x.contactMethod,timeRange:x.timeRange,serviceLocation:x.loc,
+    const recs=toImport.map((x,i)=>({id:uid()+"-"+i,caseId:x.c.id,date:x.date,contactMethod:x.contactMethod,timeRange:x.timeRange,serviceLocation:x.loc,
       contactPersons:x.persons.map(t=>({type:t,name:""})),contactPersonType:x.persons.join("、"),contactPerson:"",
       contactCount:"1",serviceCount:"1",content:x.content,resourceUnit:"",
       createdBy:userName||"社工",createdDate:today,createdAt:now,lastModified:today,
@@ -2681,27 +2710,51 @@ function GovRecordImportModal({data,setData,onClose,userName}){
                   );
                 })}
               </Box>
-              <Box title={`可以匯入 ${plan.ok.length} 筆`} color={C.primary}>
+              <Box title={`可以匯入 ${toImport.length} 筆`} color={C.primary}>
                 {byMonth.length?<div style={{fontSize:13,color:C.text}}>{byYear.length>1||byMonth.length>12?byYear.map(([y,n])=>`${parseInt(y)-1911}年 ${n} 筆`).join("、")+`，共 ${byMonth.length} 個月`:byMonth.map(([k,n])=>`${rocYm(k)} ${n} 筆`).join("、")}</div>:<div style={small}>沒有可以匯入的紀錄</div>}
-                {noContentN>0&&<div style={{fontSize:12,color:C.danger,marginTop:4}}>⚠ 其中 {noContentN} 筆沒有內容說明{noContentN===plan.ok.length?"，全部都是空的，請確認 AS 欄是不是提供內容說明":""}</div>}
-                {plan.ok.length>0&&<div style={{...small,marginTop:6}}>
+                {noContentN>0&&<div style={{fontSize:12,color:C.danger,marginTop:4}}>⚠ 其中 {noContentN} 筆沒有內容說明{noContentN===toImport.length?"，全部都是空的，請確認 AS 欄是不是提供內容說明":""}</div>}
+                {toImport.length>0&&<div style={{...small,marginTop:6}}>
                   {splitRows>0&&<div>・有 {splitRows} 列勾了兩種以上的服務方式，拆成每種各一筆，多出 {splitExtra} 筆，內容說明和聯繫對象每筆都一樣</div>}
                   {inferredN>0&&<div>・其中 {inferredN} 筆是訪視會談，依服務地點判斷：案家記成家訪、本機構記成晤談、其他地點記成外訪，陪同也會記成外訪</div>}
                   {mailedN>0&&<div>・其中 {mailedN} 筆服務方式是其他、服務種類勾了郵寄，記成函件</div>}
                   <div>・每筆記成 1 次聯繫、1 服務人次；聯繫對象只有類型，沒有姓名</div>
                   <div>・匯入後不會勾登打紀錄，方便你逐筆檢核</div>
                 </div>}
-                {plan.ok.length>0&&(
+                {toImport.length>0&&(
                   <div style={{marginTop:8,borderTop:`1px dashed ${C.border}`,paddingTop:8}}>
-                    {[...plan.ok].sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0).slice(0,5).map((x,i)=>(
+                    {[...toImport].sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0).slice(0,5).map((x,i)=>(
                       <div key={i} style={{fontSize:12,color:C.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.8}}>
                         {fmtDate(x.date)}・{x.c.name}・{x.contactMethod}{x.timeRange?" "+x.timeRange:""}・{x.content||"沒有內容說明"}
                       </div>
                     ))}
-                    {plan.ok.length>5&&<div style={small}>……還有 {plan.ok.length-5} 筆</div>}
+                    {toImport.length>5&&<div style={small}>……還有 {toImport.length-5} 筆</div>}
                   </div>
                 )}
               </Box>
+              {plan.edited.length>0&&(
+                <Box title={`匯入後改過的紀錄 ${plan.edited.length} 筆，${withEdited?"這次會再匯入":"先略過"}`} color={C.accent}>
+                  <div style={{...small,marginBottom:6}}>系統裡有同一個個案、同一天從月報表匯入的紀錄，但聯繫方式或內容說明不一樣，應該是你匯入後改過的，所以不再匯入，你改過的內容也不會被動到。</div>
+                  {(()=>{const s=[...plan.edited].sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);return showAllEdited?s:s.slice(0,5);})().map((x,i)=>{
+                    const line={fontSize:12,color:C.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.7};
+                    return (
+                      <div key={i} style={{padding:"6px 0",borderTop:i?`1px dashed ${C.border}`:"none"}}>
+                        <div style={{...line,fontWeight:600}}>{fmtDate(x.date)}・{x.c.name}</div>
+                        <div style={line}>月報表：{x.contactMethod}・{x.content||"沒有內容說明"}</div>
+                        <div style={{...line,color:C.muted}}>系統裡：{x.was.contactMethod||"未填"}・{x.was.content||"沒有內容"}</div>
+                      </div>
+                    );
+                  })}
+                  {plan.edited.length>5&&(
+                    <button onClick={()=>setShowAllEdited(v=>!v)} style={{border:"none",background:"none",color:C.primary,cursor:"pointer",fontSize:12,padding:"4px 0",fontFamily:font}}>
+                      {showAllEdited?"收起":`全部列出，還有 ${plan.edited.length-5} 筆`}
+                    </button>
+                  )}
+                  <label style={{display:"flex",alignItems:"flex-start",gap:8,marginTop:8,fontSize:13,color:C.text,cursor:"pointer"}}>
+                    <input type="checkbox" checked={withEdited} onChange={e=>setWithEdited(e.target.checked)} style={{marginTop:3}}/>
+                    <span>這些不是我改過的，是漏掉的，也要匯入</span>
+                  </label>
+                </Box>
+              )}
               {plan.noCase.length>0&&(
                 <Box title={`找不到個案，略過 ${plan.noCase.reduce((s,g)=>s+g.rows.length,0)} 筆，共 ${plan.noCase.length} 人`} color={C.accent}>
                   <div style={{...small,marginBottom:4}}>系統裡沒有這些身分證字號的個案，例如已經結案沒有建檔：</div>
@@ -2723,7 +2776,7 @@ function GovRecordImportModal({data,setData,onClose,userName}){
               )}
               <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:4}}>
                 <Btn variant="secondary" onClick={onClose} disabled={busy}>取消</Btn>
-                <Btn onClick={doImport} disabled={busy||!plan.ok.length}>{busy?"匯入中…":`確認匯入 ${plan.ok.length} 筆`}</Btn>
+                <Btn onClick={doImport} disabled={busy||!toImport.length}>{busy?"匯入中…":`確認匯入 ${toImport.length} 筆`}</Btn>
               </div>
             </div>
           )}
