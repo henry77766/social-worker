@@ -6178,6 +6178,8 @@ function HandoverStats({data}){
         {chips(hoMethodList(st.pendBy))}
         {note("還沒勾「登打紀錄」的聯繫紀錄，不分月份、不分個案案況，一筆算一筆")}
       </div>
+      {/* 補登進度卡：只有開關打開的帳號看得到；會寫入自己的設定和快照，不會動到聯繫紀錄 */}
+      <BackfillCard pending={st.pendTotal}/>
 
       <div style={box}>
         {title("ISP 欠期")}
@@ -6243,6 +6245,279 @@ function HandoverStats({data}){
       </div>
     </div>
   );
+}
+
+// ── 補登進度卡：計算 ────────────────────────────────────────────
+// 工作日沿用 ISP 提醒的 ispIsWorkday、ispWorkdaysBetween、ispAddDays，假日照 TAIWAN_HOLIDAYS
+// 快照：每天第一次打開系統時的待回填筆數，snaps 是 [{date:"YYYY-MM-DD",pending:筆數}]
+const BF_WEEK="日一二三四五六";
+function bfFmt(d){const [y,m,dd]=d.split("-").map(Number);return`${y-1911}/${m}/${dd} 週${BF_WEEK[new Date(y,m-1,dd).getDay()]}`;}
+function bfNextWorkday(d){let g=0;do{d=ispAddDays(d,1);g++;}while(!ispIsWorkday(d)&&g<60);return d;}
+function bfPrevWorkday(d){let g=0;do{d=ispAddDays(d,-1);g++;}while(!ispIsWorkday(d)&&g<60);return d;}
+// 預計完成日：今天是上班日又還沒達標，今天算一天，今天還能補 每日目標 減 今日已補；其他情況從下一個上班日開始，每天補每日目標
+function bfFinish(pending,doneToday,daily,today){
+  if(pending<=0)return today;
+  let rest=pending,d=today,g=0;
+  if(ispIsWorkday(today)&&doneToday<daily){rest-=daily-Math.max(0,doneToday);if(rest<=0)return today;}
+  while(rest>0&&g<3000){d=bfNextWorkday(d);rest-=daily;g++;}
+  return d;
+}
+// b 比 a 晚幾個上班日，早的話是負數
+function bfWorkdayDiff(a,b){return b>a?ispWorkdaysBetween(a,b):b<a?-ispWorkdaysBetween(b,a):0;}
+
+function bfCalc({pending,snaps,daily,target,today}){
+  const list=(snaps||[]).filter(s=>ispIsDate(s.date)&&typeof s.pending==="number").slice().sort((a,b)=>a.date.localeCompare(b.date));
+  const byDate=new Map(list.map(s=>[s.date,s.pending]));
+  const isWd=ispIsWorkday(today);
+  const todaySnap=byDate.has(today)?byDate.get(today):null;
+  const done=todaySnap===null?null:todaySnap-pending;
+  const doneN=Math.max(0,done||0);
+  const left=isWd?Math.max(0,daily-doneN):0;
+  const ok=daily>0;
+
+  // 預計完成日，跟上一個上班日早上比，差幾個上班日
+  const finish=ok?bfFinish(pending,doneN,daily,today):null;
+  let prev=null;
+  for(let i=list.length-1;i>=0;i--){const s=list[i];if(s.date<today&&ispIsWorkday(s.date)){prev=s;break;}}
+  const prevFinish=ok&&prev?bfFinish(prev.pending,0,daily,prev.date):null;
+  const shift=finish&&prevFinish?bfWorkdayDiff(prevFinish,finish):null;
+
+  // 到目標日每天要補幾筆：上班日用今天的快照，含今天；不是上班日用目前筆數，從下一個上班日算
+  let perDay=null;
+  if(ispIsDate(target)&&target>=today){
+    const n=ispWorkdaysBetween(isWd?ispAddDays(today,-1):today,target);
+    const base=isWd&&todaySnap!==null?todaySnap:pending;
+    perDay={n,need:n>0?Math.ceil(base/n):null};
+  }
+
+  // 某一天補了幾筆：那天的快照 減 下一筆快照；沒有下一筆就用目前筆數
+  const doneOn=d=>{
+    if(!byDate.has(d))return 0;
+    const next=list.find(s=>s.date>d);
+    return byDate.get(d)-(next?next.pending:pending);
+  };
+  // 連續達標：從上一個上班日往回數，沒有快照的上班日當作請假，算 0 筆；早於第一筆快照就停
+  let streak=0;
+  if(ok&&list.length){
+    let d=bfPrevWorkday(today),g=0;
+    while(d>=list[0].date&&g<400){if(doneOn(d)>=daily){streak++;d=bfPrevWorkday(d);g++;}else break;}
+    if(isWd&&doneN>=daily)streak++;
+  }
+
+  // 最近 5 個上班日平均：第 5 個上班日前那天的快照 減 今天的快照，再除以中間的上班日數
+  let avg=null;
+  {
+    let d=today;for(let i=0;i<5;i++)d=bfPrevWorkday(d);
+    let start=null;for(let i=list.length-1;i>=0;i--){if(list[i].date<=d){start=list[i];break;}}
+    if(start){
+      const days=ispWorkdaysBetween(ispAddDays(start.date,-1),ispAddDays(today,-1));
+      const end=todaySnap!==null?todaySnap:pending;
+      if(days>0)avg={value:(start.pending-end)/days,days};
+    }
+  }
+
+  // 假日清單只到 maxYear 年，超過的話提醒
+  const maxYear=ispHoliday().maxYear;
+  const beyond=[target,finish].some(x=>ispIsDate(x)&&Number(x.slice(0,4))>maxYear);
+
+  return {isWd,todaySnap,done,doneN,left,finish,prev,prevFinish,shift,perDay,streak,avg,beyond,maxYear};
+}
+
+// ── 補登進度卡：畫面 ────────────────────────────────────────────
+function BackfillCardView({c,pending,daily,target,today,onSaveSettings}){
+  const [editing,setEditing]=useState(false);
+  const [fDaily,setFDaily]=useState(String(daily||""));
+  const [fTarget,setFTarget]=useState(target||"");
+  const [saving,setSaving]=useState(false);
+  const [err,setErr]=useState("");
+  const green="#2A9D5C";
+  const box={background:C.card,borderRadius:14,border:`1px solid ${C.border}`,padding:"16px 20px",marginBottom:16};
+  const tile={flex:"1 1 190px",minWidth:0,background:C.cardAlt,border:`1px solid ${C.border}`,borderRadius:10,padding:"12px 14px"};
+  const tileLabel=t=><div style={{fontSize:12,color:C.muted,fontWeight:500,marginBottom:4}}>{t}</div>;
+  const tileBig=(t,unit)=><div style={{fontSize:20,fontWeight:700,color:C.text,fontFamily:serif,lineHeight:1.3}}>{t}{unit&&<span style={{fontSize:12,fontWeight:500,color:C.muted,marginLeft:3}}>{unit}</span>}</div>;
+  const tileNote=(t,color=C.muted)=><div style={{fontSize:12,color,marginTop:4,lineHeight:1.6}}>{t}</div>;
+  const hasSettings=daily>0;
+  const pct=hasSettings?Math.min(100,Math.round(c.doneN/daily*100)):0;
+  const met=c.isWd&&hasSettings&&c.doneN>=daily;
+
+  const startEdit=()=>{setFDaily(String(daily||""));setFTarget(target||"");setErr("");setEditing(true);};
+  const save=async()=>{
+    const n=parseInt(fDaily,10);
+    if(!(n>0)){setErr("每日目標要填 1 以上的整數");return;}
+    if(fTarget&&!ispIsDate(fTarget)){setErr("目標日格式不對");return;}
+    setSaving(true);setErr("");
+    try{await onSaveSettings({daily:n,target:fTarget});setEditing(false);}
+    catch(e){console.error(e);setErr("儲存失敗，請確認網路連線後再試一次");}
+    setSaving(false);
+  };
+
+  return(
+    <div style={box}>
+      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+        <div style={{fontSize:15,fontWeight:700,color:C.text,fontFamily:serif,flex:1}}>補登進度</div>
+        {!editing&&<button onClick={startEdit} style={{border:`1px solid ${C.border}`,background:C.card,borderRadius:8,padding:"4px 12px",fontSize:12,color:C.muted,cursor:"pointer",fontFamily:font}}>⚙ 設定</button>}
+      </div>
+
+      {editing&&(
+        <div style={{background:C.cardAlt,border:`1px solid ${C.border}`,borderRadius:10,padding:"12px 14px",marginBottom:14}}>
+          <div style={{display:"flex",alignItems:"center",gap:"8px 16px",flexWrap:"wrap"}}>
+            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:13,color:C.text}}>每日目標
+              <input type="number" min="1" value={fDaily} onChange={e=>setFDaily(e.target.value)} style={inp({width:80,padding:"6px 10px",fontSize:13})}/>筆
+            </label>
+            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:13,color:C.text}}>目標日
+              <input type="date" value={fTarget} onChange={e=>setFTarget(e.target.value)} style={inp({width:170,padding:"6px 10px",fontSize:13})}/>
+            </label>
+            <div style={{display:"flex",gap:8,marginLeft:"auto"}}>
+              <button onClick={()=>setEditing(false)} style={{padding:"6px 14px",borderRadius:8,border:`1px solid ${C.border}`,background:C.card,cursor:"pointer",fontSize:12,fontFamily:font}}>取消</button>
+              <button onClick={save} disabled={saving} style={{padding:"6px 16px",borderRadius:8,border:"none",background:C.primary,color:"#fff",cursor:"pointer",fontSize:12,fontFamily:font,fontWeight:600,opacity:saving?0.7:1}}>{saving?"儲存中...":"儲存"}</button>
+            </div>
+          </div>
+          {err&&<div style={{fontSize:12,color:C.danger,marginTop:8}}>{err}</div>}
+          <div style={{fontSize:11,color:C.muted,marginTop:8}}>設定存在你自己的帳號底下，手機和電腦會一樣</div>
+        </div>
+      )}
+
+      {!hasSettings&&!editing&&<div style={{fontSize:13,color:C.muted}}>還沒設定每日目標，按右上角「設定」填每日目標和目標日</div>}
+
+      {hasSettings&&<>
+        {/* 今日已補 */}
+        {c.todaySnap===null
+          ?<div style={{fontSize:13,color:C.muted,marginBottom:12}}>今天的快照還沒存好，稍等一下就會出現今日已補</div>
+          :<div style={{marginBottom:14}}>
+            <div style={{display:"flex",alignItems:"baseline",gap:"4px 10px",flexWrap:"wrap"}}>
+              <span style={{fontSize:13,color:C.muted}}>今日已補</span>
+              <span style={{fontSize:28,fontWeight:700,fontFamily:serif,color:met?green:C.primary,lineHeight:1.2}}>{c.doneN}</span>
+              {c.isWd&&<span style={{fontSize:14,color:C.muted}}>/ {daily} 筆</span>}
+              {!c.isWd&&<span style={{fontSize:14,color:C.muted}}>筆</span>}
+            </div>
+            {c.isWd&&<div style={{height:8,borderRadius:4,background:"#E8E2DA",overflow:"hidden",marginTop:8}}>
+              <div style={{width:pct+"%",height:"100%",borderRadius:4,background:met?green:C.primary,transition:"width .2s"}}/>
+            </div>}
+            <div style={{fontSize:13,marginTop:8,color:met?green:C.text,fontWeight:met?600:400}}>
+              {!c.isWd?"今天不是上班日，今天補的會讓預計完成日提早"
+                :met?(c.doneN>daily?`今天已達標，多補了 ${c.doneN-daily} 筆`:"今天已達標")
+                :<>再補 <b style={{color:C.accent}}>{c.left}</b> 筆今天就達標</>}
+            </div>
+          </div>}
+
+        {/* 三格數字 */}
+        <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
+          <div style={tile}>
+            {tileLabel("預計完成日")}
+            {pending<=0?tileBig("已全部補完"):tileBig(bfFmt(c.finish))}
+            {pending>0&&(c.shift===null
+              ?tileNote("還沒有上一個上班日的快照可以比")
+              :c.shift<0?tileNote(`比上一個上班日早上提早 ${-c.shift} 個上班日`,green)
+              :c.shift>0?tileNote(`比上一個上班日早上延後 ${c.shift} 個上班日`,C.danger)
+              :tileNote("跟上一個上班日早上一樣"))}
+            {pending>0&&tileNote(`照每天 ${daily} 筆推算，剩 ${pending} 筆`)}
+          </div>
+          <div style={tile}>
+            {tileLabel("到目標日每天要補")}
+            {!target?<>{tileBig("—")}{tileNote("還沒設定目標日")}</>
+              :!c.perDay?<>{tileBig("—")}{tileNote(`目標日 ${bfFmt(target)} 已經過了`,C.danger)}</>
+              :c.perDay.n===0?<>{tileBig("—")}{tileNote(`今天到 ${bfFmt(target)} 沒有上班日`,C.danger)}</>
+              :<>
+                {tileBig(c.perDay.need,"筆")}
+                {tileNote(`目標日 ${bfFmt(target)}，${c.isWd?"含今天":"從下一個上班日算"}還有 ${c.perDay.n} 個上班日`)}
+                {c.perDay.need>daily?tileNote(`比每日目標多 ${c.perDay.need-daily} 筆`,C.danger):tileNote(`每日目標 ${daily} 筆夠用`,green)}
+              </>}
+          </div>
+          <div style={tile}>
+            {tileLabel("連續達標")}
+            {tileBig(c.streak,"個上班日")}
+            {c.avg
+              ?tileNote(`最近 5 個上班日平均每天 ${c.avg.value.toFixed(1)} 筆`)
+              :tileNote("最近 5 個上班日的資料還在累積")}
+          </div>
+        </div>
+
+        {c.beyond&&<div style={{fontSize:12,color:C.danger,marginTop:10}}>假日只輸入到 {c.maxYear-1911} 年，之後的日期只扣週末</div>}
+        <div style={{fontSize:12,color:C.muted,marginTop:10,lineHeight:1.7}}>
+          {c.todaySnap!==null&&`今日已補是今天第一次打開系統時的 ${c.todaySnap} 筆，減掉目前的 ${pending} 筆；當天新增的紀錄會抵掉一部分。`}
+          請假沒打開系統的上班日算 0 筆
+        </div>
+      </>}
+    </div>
+  );
+}
+
+// ── 補登進度卡：雲端資料 ────────────────────────────────────────
+// 開關和設定存在 users/{uid} 文件：
+//  backfillEnabled：要到 Firebase 後台手動設成 true 才會顯示卡片、存快照，其他帳號不會看到
+//  backfillDaily：每日目標筆數；backfillTarget：目標日 YYYY-MM-DD
+// 快照存在 users/{uid}/backfillSnapshots/{YYYY-MM-DD}：{pending:當下的待回填筆數, savedAt}
+function bfUserDoc(){const uid=getUid();return db&&uid?db.collection("users").doc(uid):null;}
+
+// 存快照：放在系統最外層，不管停在哪一頁都會執行
+// 打開系統、切回分頁、每分鐘各檢查一次；今天還沒有快照才存，手機和電腦同時打開時先寫進去的算
+function BackfillSnapshotKeeper({data}){
+  const [enabled,setEnabled]=useState(false);
+  const dataRef=useRef(data);dataRef.current=data;
+  const savedDay=useRef("");
+  const busy=useRef(false);
+  useEffect(()=>{
+    const ref=bfUserDoc();if(!ref)return;
+    return ref.onSnapshot(s=>setEnabled(!!(s.exists&&s.data().backfillEnabled)),e=>console.warn("讀取補登設定失敗",e));
+  },[]);
+  const keep=useCallback(async()=>{
+    if(!enabled||busy.current)return;
+    const today=toDay();
+    if(savedDay.current===today)return;
+    // 聯繫紀錄還沒載完時是 0 筆，這時候不能存
+    if(!(dataRef.current.caseRecords||[]).length)return;
+    const ref=bfUserDoc();if(!ref)return;
+    busy.current=true;
+    try{
+      // 待回填筆數跟「待回填個管系統的聯繫紀錄」方塊用同一個 hoStats
+      const pending=hoStats(dataRef.current,"").pendTotal;
+      const snapRef=ref.collection("backfillSnapshots").doc(today);
+      await db.runTransaction(async t=>{
+        const s=await t.get(snapRef);
+        if(!s.exists)t.set(snapRef,{pending,savedAt:new Date().toISOString()});
+      });
+      savedDay.current=today;
+    }catch(e){console.warn("補登快照存檔失敗，下次檢查時再試",e);}
+    busy.current=false;
+  },[enabled]);
+  useEffect(()=>{keep();},[keep,data.caseRecords]);
+  useEffect(()=>{
+    const onShow=()=>{if(document.visibilityState!=="hidden")keep();};
+    document.addEventListener("visibilitychange",onShow);
+    window.addEventListener("focus",onShow);
+    const t=setInterval(keep,60000);
+    return()=>{document.removeEventListener("visibilitychange",onShow);window.removeEventListener("focus",onShow);clearInterval(t);};
+  },[keep]);
+  return null;
+}
+
+// 卡片：pending 是待回填方塊算好的筆數
+function BackfillCard({pending}){
+  const [prof,setProf]=useState(null);
+  const [snaps,setSnaps]=useState([]);
+  const [today,setToday]=useState(toDay());
+  useEffect(()=>{
+    const ref=bfUserDoc();if(!ref)return;
+    const u1=ref.onSnapshot(s=>setProf(s.exists?s.data():{}),e=>{console.warn("讀取補登設定失敗",e);setProf({});});
+    const u2=ref.collection("backfillSnapshots").onSnapshot(s=>setSnaps(s.docs.map(d=>({date:d.id,pending:d.data().pending}))),e=>console.warn("讀取補登快照失敗",e));
+    return()=>{u1();u2();};
+  },[]);
+  // 分頁開著過夜時，日期跟著換
+  useEffect(()=>{
+    const f=()=>setToday(toDay());
+    document.addEventListener("visibilitychange",f);
+    const t=setInterval(f,60000);
+    return()=>{document.removeEventListener("visibilitychange",f);clearInterval(t);};
+  },[]);
+  if(!prof||!prof.backfillEnabled)return null;
+  const daily=Number(prof.backfillDaily)||0;
+  const target=ispIsDate(prof.backfillTarget)?prof.backfillTarget:"";
+  const c=bfCalc({pending,snaps,daily,target,today});
+  const onSaveSettings=async({daily,target})=>{
+    const ref=bfUserDoc();if(!ref)throw new Error("沒有登入");
+    await ref.set({backfillDaily:daily,backfillTarget:target},{merge:true});
+  };
+  return <BackfillCardView c={c} pending={pending} daily={daily} target={target} today={today} onSaveSettings={onSaveSettings}/>;
 }
 
 // ── SIDEBAR ─────────────────────────────────────────────────────
@@ -6846,6 +7121,7 @@ function App(){
   return(
     <div className="layout" style={{display:"flex",height:"100vh",overflow:"hidden",fontFamily:font,background:C.bg}}>
       {showSetup&&<SetupGuide/>}
+      {user&&<BackfillSnapshotKeeper data={data}/>}
       <Sidebar view={view} setView={setView} syncStatus={syncStatus} onSetup={()=>setShowSetup(v=>!v)} onLogout={user?handleLogout:null} userName={userName} onUserSettings={()=>setShowUserSettings(true)}/>
       {showUserSettings&&<UserSettings userName={userName} onSave={saveUserName} onClose={()=>setShowUserSettings(false)}/>}
       <div className="main-content" style={{flex:1,overflow:"auto",padding:"32px 36px",WebkitOverflowScrolling:"touch",minHeight:0}}>
